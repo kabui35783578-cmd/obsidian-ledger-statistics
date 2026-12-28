@@ -155,7 +155,6 @@ export function financeAiEvidence(snapshot: FinanceAdvisorSnapshot): FinanceAiEv
     if (w.budgetCents > 0) add(`周预算（日预算 × 7）${formatCents(w.budgetCents)}，口径：${w.budgetCategory || "全部分类"}${w.includeStarred ? "，含星标" : "，不含星标"}；已记录预算内支出 ${formatCents(w.budgetSpentCents)}，使用 ${(w.budgetRatio! * 100).toFixed(1)}%。${w.coverage.complete ? "" : "仅为已记录金额，不能认定整体预算正常。"}`, eventId);
   }
   add(`本周期已支出 ${formatCents(snapshot.currentSpentCents)}`);
-  if (snapshot.salaryCents > 0) add(`工资扣除本周期支出后剩余 ${formatCents(snapshot.remainingSalaryCents)}`);
   add(snapshot.historyCycleCount >= 2 ? "已有两个可用完整历史周期" : `仅有 ${snapshot.historyCycleCount} 个可用完整历史周期`);
   if (snapshot.historyCycleCount > 0) add(`可用完整历史周期平均支出 ${formatCents(snapshot.historicalAverageSpentCents)}`);
   if (snapshot.forecastAvailable) add(`程序计算的周期末支出参考为 ${formatCents(snapshot.forecastCents)}，置信度为 ${snapshot.forecastConfidence}`);
@@ -192,7 +191,6 @@ export function financeSnapshotFingerprint(snapshot: FinanceAdvisorSnapshot): st
     date: snapshot.currentRange.end,
     salary: snapshot.salaryCents,
     spent: snapshot.currentSpentCents,
-    remaining: snapshot.remainingSalaryCents,
     events: snapshot.events.map((event) => [event.id, event.priority, event.detail]),
     categories: snapshot.categories.map((item) => [item.category, item.currentCents, item.baselineCycleCents, item.remainingReferenceCents])
   });
@@ -229,7 +227,6 @@ export function financeAiInput(snapshot: FinanceAdvisorSnapshot): string {
     salary_summary: {
       salary: snapshot.salaryCents > 0 ? formatCents(snapshot.salaryCents) : null,
       current_spent: formatCents(snapshot.currentSpentCents),
-      remaining_salary: snapshot.salaryCents > 0 ? formatCents(snapshot.remainingSalaryCents) : null,
       available_complete_cycles: snapshot.historyCycleCount,
       historical_average: snapshot.historyCycleCount > 0 ? formatCents(snapshot.historicalAverageSpentCents) : null,
       forecast: snapshot.forecastAvailable ? formatCents(snapshot.forecastCents) : null,

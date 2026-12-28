@@ -98,7 +98,7 @@ export class ReportPanel {
     this.snapshotKey = key;
     return this.cachedSnapshot = buildReportSnapshot([...repository.files.values()], this.preferences, now, this.plugin.settings.excludedCategories, this.plugin.settings.starredRecordIds, {objectRules:this.plugin.settings.reportObjectRules});
   }
-  cancel(): void { this.controller?.abort(); this.controller = null; this.loading = false; }
+  cancel(): void { this.controller?.abort(); this.controller = null; this.loading = false; this.progress = ""; }
   dispose(): void { this.disposed = true; this.cancel(); }
   private change(patch: Partial<ReportPreferences>): void {
     this.cancel(); this.error = "";
@@ -135,17 +135,18 @@ export class ReportPanel {
     const header = shell.createDiv({ cls: "ledger-report-header" });
     const heading = header.createDiv({ cls: "ledger-report-heading" });
     heading.createSpan({ cls: "ledger-report-eyebrow", text: "消费报告" });
-    heading.createEl("h3", { text: p.mode === "salary" ? "工资周期" : p.mode === "month" ? "自然月" : "自定义期间" });
+    heading.createEl("h3", { text: p.mode === "salary" ? "工资周期" : p.mode === "month" ? "自然月" : p.mode === "week" ? (p.offset ? "自然周" : "本周") : "自定义期间" });
     heading.createEl("p", { cls: "ledger-report-period", text: `${snapshot.range.start} — ${snapshot.range.end}${snapshot.range.end !== snapshot.fullRange.end ? " · 进行中" : ""}` });
     heading.createEl("p", { cls: "ledger-report-muted", text: `对比 ${snapshot.previousRange.start} 至 ${snapshot.previousRange.end} · 完整历史 ${snapshot.historicalRanges.length} 期` });
     const actions = header.createDiv({ cls: "ledger-report-actions" });
     const configured = this.plugin.settings.financeAiEnabled && !!this.config().endpoint.trim() && !!this.config().model.trim();
-    const generate = createButton(actions, this.loading ? "正在生成…" : cache ? "重新生成报告" : "生成报告");
+    const generate = createButton(actions, this.loading ? this.progress || "正在生成…" : cache ? "重新生成报告" : "生成报告");
     generate.addClass("ledger-report-generate");
     generate.disabled = this.loading || !configured;
     generate.addEventListener("click", () => void this.generate(snapshot));
     actions.createSpan({ cls: "ledger-report-muted", text: cache ? `上次生成 ${new Date(cache.generatedAt).toLocaleString("zh-CN")}` : configured ? "点击生成 AI 报告" : "启用并配置 AI 后可生成报告" });
     if (!configured) createButton(actions, "前往 AI 设置").addEventListener("click", () => this.plugin.openAiSettings());
+    if (configured) actions.createSpan({ cls: "ledger-report-muted", text: "最多 5 轮查询，可向模型发送本期和历史的金额、日期、分类及部分备注，可能产生多次调用费用。" });
     const filters = shell.createEl("details", { cls: "ledger-report-filters" });
     filters.open = this.filtersExpanded;
     const filterSummary = filters.createEl("summary");
@@ -158,7 +159,7 @@ export class ReportPanel {
       const el = field.createEl("select"); options.forEach(([v, text]) => el.createEl("option", { value: v, text })); el.value = value;
       el.addEventListener("change", () => changed(el.value)); return el;
     };
-    select("报告期间", p.mode, [["salary", "工资周期"], ["month", "自然月"], ["custom", "自定义"]], mode => this.change({ mode: mode as ReportPreferences["mode"], offset: 0, anchorDate: undefined, ...(mode === "custom" ? { customRange: { ...snapshot.range } } : {}) }));
+    select("报告期间", p.mode, [["salary", "工资周期"], ["month", "自然月"], ["week", p.mode === "week" && p.offset ? "自然周" : "本周"], ["custom", "自定义"]], mode => this.change({ mode: mode as ReportPreferences["mode"], offset: 0, anchorDate: undefined, ...(mode === "custom" ? { customRange: { ...snapshot.range } } : {}) }));
     const nav = toolbar.createDiv({ cls: "ledger-report-period-nav" });
     createButton(nav, "上一期").addEventListener("click", () => this.shift(-1));
     const next = createButton(nav, "下一期"); next.disabled = p.mode === "custom" ? addDays(p.customRange.start, reportDays(p.customRange)) > isoFromDate(new Date()) : p.offset === 0;
@@ -205,13 +206,17 @@ export class ReportPanel {
       const b = createButton(details, `日期无法识别：${path}`); b.addEventListener("click", () => void this.plugin.app.workspace.openLinkText(path, "", true));
     }
   }
+  private progress = "";
   private async generate(snapshot: ReportSnapshot): Promise<void> {
     if (this.loading || this.disposed) return;
     snapshot = JSON.parse(JSON.stringify(snapshot)) as ReportSnapshot;
     const config = this.config(), configuration = reportConfiguration(config), controller = new AbortController();
     this.controller = controller; this.loading = true; this.error = ""; this.requestFingerprint = `${snapshot.fingerprint}:${configuration}`; this.redraw();
     try {
-      const report = await requestSpendingReport(config, snapshot, controller.signal, sharedRequestGate(`ai:${this.plugin.app.vault.getName()}`));
+      const report = await requestSpendingReport(config, snapshot, controller.signal, sharedRequestGate(`ai:${this.plugin.app.vault.getName()}`), message => {
+        if (this.disposed || controller.signal.aborted) return;
+        this.progress = message; this.redraw();
+      });
       if (this.disposed || controller.signal.aborted || this.snapshot().fingerprint !== snapshot.fingerprint || reportConfiguration(this.config()) !== configuration || !this.plugin.settings.financeAiEnabled) return;
       const previousCaches = this.plugin.settings.reportCaches ?? [];
       const nextCaches = appendReportCache(previousCaches, { fingerprint: snapshot.fingerprint, configuration, generatedAt: new Date().toISOString(), report, snapshot });
@@ -224,7 +229,7 @@ export class ReportPanel {
     } catch (error) {
       if (!controller.signal.aborted && !this.disposed) this.error = error instanceof Error ? error.message : "报告生成失败";
     } finally {
-      if (this.controller === controller) { this.controller = null; this.loading = false; }
+      if (this.controller === controller) { this.controller = null; this.loading = false; this.progress = ""; }
       if (!this.disposed && !controller.signal.aborted) this.redraw();
     }
   }
@@ -255,6 +260,10 @@ export function renderReportArticle(parent: HTMLElement, report: SpendingReport,
       }
     }
   };
+  if (report.investigation) {
+    const info = report.investigation;
+    article.createEl("p", { cls: "ledger-report-muted", text: info.mode === "basic" ? "基础报告 · 未采用追加调查结果" : `已完成 ${info.rounds} 轮调查 · ${info.queries} 项查询` });
+  }
   if (report.summary) prose(article, report.summary, "ledger-report-summary");
   if (snapshot?.overview) {
     const b = createButton(article, "查看本期概况"); b.addClass("ledger-report-overview-citation");

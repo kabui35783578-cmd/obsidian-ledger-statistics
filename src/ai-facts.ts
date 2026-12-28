@@ -7,7 +7,6 @@ export function financeNumericFacts(snapshot: FinanceAdvisorSnapshot): Record<st
   const money = (id: string, cents: number) => { facts[id] = { value: cents / 100, unit: "元" }; };
   if (snapshot.salaryCents > 0) {
     money("cycle.salary", snapshot.salaryCents);
-    money("cycle.remaining", snapshot.remainingSalaryCents);
   }
   money("cycle.spent", snapshot.currentSpentCents);
   if (snapshot.historyCycleCount) money("cycle.historical_average", snapshot.historicalAverageSpentCents);

@@ -74,9 +74,9 @@ test('history uses cycle-end spending, not spending or calibration from the new 
   assert.equal(old.balance.unrecordedNetCents, 150000);
   assert.equal(old.cycle.salaryCents, 600000);
   assert.equal(old.cycle.note, '旧期');
-  const steps = charts.salaryWaterfall(records, old.range, old.cycle.salaryCents, old.balance);
-  assert.equal(steps.find(s => s.kind === 'calibration').deltaCents, -150000);
-  assert.equal(steps.at(-1).toCents, 330000);
+  const steps = charts.salaryWaterfall(records, old.range);
+  assert.deepEqual(steps.map(s => s.kind), ['expense','total']);
+  assert.equal(steps.at(-1).toCents, 120000);
   const backfill = h.salaryCycleDetails(state, '2026-09-15', [...records, rec('2026-09-18', 5000, '补记')], date(10));
   assert.equal(backfill.balance.remainingCents, 330000);
   assert.equal(backfill.balance.unrecordedNetCents, 145000);
@@ -122,49 +122,35 @@ function plugin() {
   return p;
 }
 
-test('real plugin persistence archives the old cycle before calibration, salary and note writes on payday', async () => {
+test('salary updates preserve legacy notes and calibration across payday and roll back failed writes', async () => {
   const p = plugin();
-  await p.updateSalaryCycle({ salaryCents: 600000, note: '旧期备注' }, date(9));
-  await p.calibrateBalance(-23000, date(9));
-  const previous = copy(p.saved.salaryCycles[0]);
-  await p.calibrateBalance(400000, date(10, 15));
-  await p.updateSalaryCycle({ salaryCents: 800000, note: '新期备注' }, date(10, 15));
-  assert.deepEqual(p.saved.salaryCycles[0], previous);
-  assert.equal(p.saved.salaryCycles[1].salaryCents, 800000);
-  assert.equal(p.saved.salaryCycles[1].calibration.balanceCents, 400000);
-  assert.equal(p.saved.salaryCycles[1].note, '新期备注');
-  const assetBefore = copy(p.settings.assets);
-  await p.clearBalanceCalibration(date(10, 15));
-  assert.deepEqual(p.saved.salaryCycles[0], previous);
-  assert.equal(p.saved.salaryCycles[1].calibration, null);
-  assert.deepEqual(p.settings.assets, assetBefore, 'cancellation never clears asset money');
-  assert.deepEqual(h.reconcileSalaryCycles(copy(p.saved), date(10, 15)).salaryCycles, p.saved.salaryCycles);
-});
-
-test('failed history writes roll back assets, archive, wage and note together and can retry', async () => {
-  const p = plugin();
-  await p.calibrateBalance(-23000, date(9));
-  const before = copy(p.settings);
+  p.settings.balanceCalibration = b.createBalanceCalibration([],date(9),-23000);
+  p.settings.balanceCalibrationNote = '旧期备注';
+  await p.updateSalaryCycle({ salaryCents: 600000 }, date(9));
+  const before = copy(p.settings), save = p.saveData;
   p.saveData = async () => { throw new Error('磁盘错误'); };
-  await assert.rejects(p.calibrateBalance(400000, date(10)), /磁盘错误/);
-  assert.deepEqual(p.settings, before);
-  await assert.rejects(p.updateSalaryCycle({ salaryCents: 700000, note: '不应保存' }, date(10)), /磁盘错误/);
-  assert.deepEqual(p.settings, before);
-  p.saveData = async data => { p.saved = copy(data); };
-  await p.calibrateBalance(400000, date(10));
-  assert.deepEqual(p.saved.salaryCycles[0], before.salaryCycles[0]);
-  assert.equal(p.saved.salaryCycles[1].calibration.balanceCents, 400000);
+  await assert.rejects(p.updateSalaryCycle({ salaryCents: 800000 },date(10)), /磁盘错误/);
+  assert.deepEqual(p.settings,before);
+  p.saveData = save;
+  await p.updateSalaryCycle({ salaryCents: 800000 },date(10));
+  assert.equal(p.saved.salaryCycles[0].note,'旧期备注');
+  assert.equal(p.saved.salaryCycles[0].calibration.balanceCents,-23000);
+  assert.equal(p.saved.salaryCycles[1].salaryCents,800000);
+  assert.equal(p.saved.salaryCycles[1].calibration,null);
+  assert.deepEqual(p.saved.assets,before.assets);
 });
 
 test('asset balance edits persist the current salary history, preserve prior cycles and roll back both sides', async () => {
   const p = plugin();
-  await p.calibrateBalance(100000, date(9));
+  p.settings.assets.accounts.push({id:'cash',name:'现金',kind:'cash',balanceCents:100000,baselineAt:date(9).toISOString(),includedRecordIds:[],includedEventIds:[]});
+  assets.setDefaultCash(p.settings.assets,'cash',[],date(9));
+  await p.updateSalaryCycle({salaryCents:600000},date(9));
   const previous = copy(p.saved.salaryCycles[0]);
   const cashId = p.settings.assets.defaultCashId;
   await p.updateAssets(s => assets.calibrateAccount(s, cashId, 250000, [], date(10)), date(10));
   assert.deepEqual(p.saved.salaryCycles[0], previous);
-  assert.equal(p.saved.salaryCycles[1].calibration.balanceCents, 250000);
-  assert.equal(p.saved.balanceCalibration.balanceCents, 250000);
+  assert.equal(p.saved.salaryCycles[1].calibration,null);
+  assert.equal(p.saved.balanceCalibration,null);
   assert.equal(p.saved.assets.accounts[0].balanceCents, 250000);
   const before = copy(p.settings);
   p.saveData = async () => { throw new Error('磁盘错误'); };

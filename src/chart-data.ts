@@ -1,5 +1,4 @@
 import { DateRange, LedgerRecord, salaryCycleFullRange } from "./core";
-import type { BalanceStatus } from "./balance";
 
 export interface WaterfallStep {
   label: string;
@@ -7,11 +6,10 @@ export interface WaterfallStep {
   fromCents: number;
   toCents: number;
   categories: string[];
-  kind: "salary" | "expense" | "calibration" | "remaining";
+  kind: "expense" | "total";
 }
 
-export function salaryWaterfall(records: LedgerRecord[], range: DateRange, salaryCents: number, balanceStatus?: BalanceStatus): WaterfallStep[] {
-  if (salaryCents <= 0) return [];
+export function salaryWaterfall(records: LedgerRecord[], range: DateRange): WaterfallStep[] {
   const amounts = new Map<string, number>();
   for (const record of records) {
     if (record.date < range.start || record.date > range.end) continue;
@@ -25,20 +23,13 @@ export function salaryWaterfall(records: LedgerRecord[], range: DateRange, salar
       ...ranked.slice(0, 3).map(([label, cents]) => ({ label, cents, categories: [label] })),
       { label: `其余 ${ranked.length - 3} 类`, cents: ranked.slice(3).reduce((sum, [, cents]) => sum + cents, 0), categories: ranked.slice(3).map(([name]) => name) }
     ];
-  const steps: WaterfallStep[] = [{ label: "周期工资", deltaCents: salaryCents, fromCents: 0, toCents: salaryCents, categories: [], kind: "salary" }];
-  let balance = salaryCents;
+  const steps: WaterfallStep[] = [];
+  let spent = 0;
   for (const group of groups) {
-    steps.push({ label: group.label, deltaCents: -group.cents, fromCents: balance, toCents: balance - group.cents, categories: group.categories, kind: "expense" });
-    balance -= group.cents;
+    steps.push({ label: group.label, categories: group.categories, deltaCents: group.cents, fromCents: spent, toCents: spent + group.cents, kind: "expense" });
+    spent += group.cents;
   }
-  if (balanceStatus?.calibrated) {
-    const adjustment = balanceStatus.remainingCents - balance;
-    if (adjustment !== 0) {
-      steps.push({ label: "余额校准差额", deltaCents: adjustment, fromCents: balance, toCents: balanceStatus.remainingCents, categories: [], kind: "calibration" });
-    }
-    balance = balanceStatus.remainingCents;
-  }
-  steps.push({ label: balanceStatus?.calibrated ? "实际余额" : "账面剩余", deltaCents: balance, fromCents: 0, toCents: balance, categories: [], kind: "remaining" });
+  if (steps.length) steps.push({ label: "合计支出", deltaCents: spent, fromCents: 0, toCents: spent, categories: [], kind: "total" });
   return steps;
 }
 

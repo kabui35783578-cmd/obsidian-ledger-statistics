@@ -1,8 +1,8 @@
 import { App, Notice, PluginSettingTab, SecretComponent, Setting, setIcon } from "obsidian";
 import { financeAiConfig, normalizeAiSecretId } from "./ai-secrets";
 import type LedgerStatisticsPlugin from "./main";
-import { flattenRecords, formatCents, parseMoneyToCents, salaryDayRange } from "./core";
-import { BalanceCalibration, balanceStatus, parseBalanceToCents } from "./balance";
+import { parseMoneyToCents } from "./core";
+import type { BalanceCalibration } from "./balance";
 import type { FinanceAdviceCache } from "./ai";
 import { testFinanceConnection } from "./ai";
 import { sharedRequestGate } from "./request-gate";
@@ -94,12 +94,11 @@ const VIEW_NAMES: Record<LedgerViewId, string> = {
 const OPENAI_CHAT_ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MIMO_CHAT_ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions";
 
-type SettingsSection = "ledger" | "salary" | "balance" | "ai" | "budget";
+type SettingsSection = "ledger" | "salary" | "ai" | "budget";
 
 const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string; description: string }[] = [
   { id: "ledger", label: "账本与显示", icon: "notebook-text", description: "选择账本来源，调整统计口径与默认显示。" },
-  { id: "salary", label: "工资周期", icon: "calendar-days", description: "管理固定支出及其周期末参考。" },
-  { id: "balance", label: "余额校准", icon: "wallet", description: "校准本周期实际余额，核对账面与实际的净差额。" },
+  { id: "salary", label: "工资周期", icon: "calendar-days", description: "设置到账工资，管理固定支出及其周期末参考。" },
   { id: "ai", label: "AI 洞察", icon: "sparkles", description: "配置洞察与消费报告共用的 AI 服务，手动生成分析。" },
   { id: "budget", label: "预算与提醒", icon: "bell", description: "设置每日预算、统计范围与超额提醒。" }
 ];
@@ -107,13 +106,13 @@ const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string; des
 export class LedgerSettingTab extends PluginSettingTab {
   private connectionController?: AbortController;
   private activeSection: SettingsSection = "ledger";
-  private balanceSummaryRefresh?: () => void;
-  hide(): void { this.connectionController?.abort(); this.balanceSummaryRefresh = undefined; }
+  private salaryInputRefresh?: () => void;
+  hide(): void { this.connectionController?.abort(); this.salaryInputRefresh = undefined; }
   constructor(app: App, private plugin: LedgerStatisticsPlugin) {
     super(app, plugin);
   }
 
-  refreshBalanceSummary(): void { this.balanceSummaryRefresh?.(); }
+  refreshSalaryInput(): void { this.salaryInputRefresh?.(); }
   selectAiSection(): void { this.activeSection = "ai"; }
 
   display(): void {
@@ -123,7 +122,7 @@ export class LedgerSettingTab extends PluginSettingTab {
     const header = this.containerEl.createDiv({ cls: "ledger-settings-header" });
     const title = header.createDiv();
     title.createSpan({ cls: "ledger-settings-eyebrow", text: "偏好设置" });
-    title.createEl("h2", { text: "记账统计" });
+    title.createEl("h2", { text: "支出分析" });
     title.createEl("p", { cls: "ledger-settings-intro", text: "让账本、分析和提醒更适合你的习惯。" });
     header.createSpan({ cls: "ledger-settings-version", text: `v${this.plugin.manifest.version}` });
 
@@ -166,7 +165,6 @@ export class LedgerSettingTab extends PluginSettingTab {
 
     const ledgerPanel = bodies.get("ledger")!;
     const salaryPanel = bodies.get("salary")!;
-    const balancePanel = bodies.get("balance")!;
     const aiPanel = bodies.get("ai")!;
     const budgetPanel = bodies.get("budget")!;
 
@@ -244,11 +242,10 @@ export class LedgerSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings(false);
         }));
 
-    let refreshBalanceSummary = (): void => {};
+    let refreshSalaryInput = (): void => {};
     let shownSalaryCycle = this.plugin.settings.salaryCycleStart;
     let salaryInput: HTMLInputElement;
-    let noteInput: HTMLTextAreaElement;
-    new Setting(balancePanel)
+    new Setting(salaryPanel)
       .setName("每个工资周期到账工资")
       .setDesc("工资日固定每月 15 日。填写本周期实际到账金额；按周期保存，历史周期不随之后的工资修改而变化。新周期默认沿用此金额。")
       .addText((text) => {
@@ -260,105 +257,26 @@ export class LedgerSettingTab extends PluginSettingTab {
             const trimmed = value.trim();
             if (!trimmed) {
               await this.plugin.updateSalaryCycle({ salaryCents: 0 });
-              refreshBalanceSummary();
+              refreshSalaryInput();
               return;
             }
             const cents = parseMoneyToCents(trimmed);
             if (cents === null || cents < 0) return;
             await this.plugin.updateSalaryCycle({ salaryCents: cents });
-            refreshBalanceSummary();
+            refreshSalaryInput();
           });
         text.inputEl.setAttribute("inputmode", "decimal");
         return text;
       });
 
-    const calibrationSetting = new Setting(balancePanel)
-      .setName("校准当前余额")
-      .setDesc("填写此刻实际余额，负数表示负债（例如 -230）。与资产里的默认扣款账户双向同步，在任一处调整余额都会同时更新。校准值仅对当前工资周期生效。")
-      .addText((text) => {
-        text.setPlaceholder("例如 3500 或 -230");
-        text.inputEl.setAttribute("inputmode", "text");
-        text.inputEl.setAttribute("aria-label", "当前实际余额");
-        return text;
-      });
-    const calibrationInput = calibrationSetting.controlEl.querySelector("input")!;
-    calibrationSetting.addButton((button) => button.setButtonText("校准余额").setCta().onClick(async () => {
-      const cents = parseBalanceToCents(calibrationInput.value);
-      if (cents === null) {
-        calibrationSetting.setDesc("请输入有效金额，最多两位小数；支持负数（表示负债）和 0。");
-        return;
-      }
-      button.setDisabled(true);
-      try { await this.plugin.calibrateBalance(cents); }
-      catch (error) {
-        calibrationSetting.setDesc(error instanceof Error ? `校准失败：${error.message}` : "校准失败，请重试。");
-        return;
-      } finally { button.setDisabled(false); }
-      calibrationInput.value = "";
-      calibrationSetting.setDesc("余额已校准，并已同步资产默认扣款账户。新记账消费继续扣减；校准前的补记不会重复扣款。");
-      refreshBalanceSummary();
-    }));
-    calibrationSetting.addButton((button) => button.setButtonText("取消校准").onClick(async () => {
-      button.setDisabled(true);
-      try { await this.plugin.clearBalanceCalibration(); }
-      catch (error) {
-        calibrationSetting.setDesc(error instanceof Error ? `取消校准失败：${error.message}` : "取消校准失败，请重试。");
-        return;
-      } finally { button.setDisabled(false); }
-      calibrationInput.value = "";
-      refreshBalanceSummary();
-    }));
-
-    new Setting(balancePanel)
-      .setName("余额校准差额备注")
-      .setDesc("记录本周期差额资金的大致去向，按工资周期保存。新周期备注自动留空，历史备注可在工资周期收支中回看；只作说明，不影响统计或 AI 判断。")
-      .addTextArea((text) => {
-        noteInput = text.inputEl;
-        text.setPlaceholder("例如：还款 2000 元、转给家人 1000 元，其余为未逐笔记账的日常支出。")
-          .setValue(this.plugin.settings.balanceCalibrationNote)
-          .onChange(async (value) => {
-            await this.plugin.updateSalaryCycle({ note: value });
-          });
-        text.inputEl.rows = 5;
-        text.inputEl.addClass("ledger-balance-note-input");
-        text.inputEl.setAttribute("aria-label", "余额校准差额备注");
-      });
-
-    const balanceSummary = balancePanel.createDiv({ cls: "ledger-balance-summary", attr: { "aria-live": "polite" } });
-    refreshBalanceSummary = () => {
+    refreshSalaryInput = () => {
       if (shownSalaryCycle !== this.plugin.settings.salaryCycleStart) {
         shownSalaryCycle = this.plugin.settings.salaryCycleStart;
         salaryInput.value = this.moneyValue(this.plugin.settings.salaryCents);
-        noteInput.value = this.plugin.settings.balanceCalibrationNote;
-        calibrationInput.value = "";
       }
-      balanceSummary.empty();
-      const now = new Date();
-      const cycle = salaryDayRange(now);
-      const status = balanceStatus(flattenRecords(this.plugin.repository.files.values()), now, this.plugin.settings.salaryCents, this.plugin.settings.balanceCalibration);
-      balanceSummary.createEl("strong", { text: `本周期 ${cycle.start} — ${cycle.end}` });
-      const addRow = (label: string, amount: number) => {
-        const row = balanceSummary.createDiv({ cls: "ledger-balance-summary-row" });
-        row.createSpan({ text: label });
-        row.createEl("strong", { text: formatCents(amount) });
-      };
-      addRow("到账工资", this.plugin.settings.salaryCents);
-      addRow("已记账支出", status.recordedSpentCents);
-      addRow(status.calibrated ? status.remainingCents < 0 ? "当前余额 · 负债 · 已校准" : "当前余额 · 已校准" : "当前余额 · 账面推算", status.remainingCents);
-      if (status.calibrated) {
-        addRow("未记账净差额", status.unrecordedNetCents);
-        balanceSummary.createEl("small", { text: status.unrecordedNetCents >= 0
-          ? "正数表示实际余额低于账面推算；可能有未记录的支出等，并不等同于垫付。"
-          : "负数表示实际余额高于账面推算；可能有其他收入或上期结余。" });
-      } else {
-        balanceSummary.createEl("small", { text: "尚未校准。当前余额只是工资减已记账支出的推算值；上次校准不会跨工资周期沿用。" });
-      }
-      const cash = this.plugin.settings.assets.accounts.find(a => a.id === this.plugin.settings.assets.defaultCashId && a.kind === "cash" && !a.archived);
-      balanceSummary.createEl("p", { text: cash ? `与资产默认扣款账户“${cash.name}”双向同步：在任一处调整余额，另一处同时更新；资产交易改变该账户余额时也会同步，负余额只计一次负债。` : "首次校准将创建默认扣款账户“余额校准账户”，负余额自动计入资产负债。" });
-      balanceSummary.createEl("p", { text: "余额与差额不进入消费异常、历史均值或 AI 判断。补记较早交易不会二次扣款；未记账资金变化需再次校准。取消校准或进入新工资周期只恢复这里的账面推算，不清除资产账户欠款。" });
     };
-    refreshBalanceSummary();
-    this.balanceSummaryRefresh = refreshBalanceSummary;
+    refreshSalaryInput();
+    this.salaryInputRefresh = refreshSalaryInput;
 
     new Setting(salaryPanel).setName("固定支出")
       .setDesc("手动确认本周期及前两个周期的支付记录，减少付款日期变化对预测的影响。")
@@ -369,7 +287,7 @@ export class LedgerSettingTab extends PluginSettingTab {
 
     new Setting(aiPanel)
       .setName("启用 AI 财务判断")
-      .setDesc("洞察发送截至昨天的近 7 天数据，报告发送所选期间的汇总与有限备注。仅点击刷新或生成报告时调用 AI（可能产生模型费用）；重新打开、跨天和账目变化均保留上次分析。")
+      .setDesc("洞察发送截至昨天的近 7 天数据，报告可多轮查询筛选范围内本期及历史账目，向模型发送统计、日期、金额、分类及部分备注。仅点击刷新或生成报告时调用 AI（可能产生模型费用）；重新打开、跨天和账目变化均保留上次分析。")
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.financeAiEnabled)
         .onChange(async (value) => {

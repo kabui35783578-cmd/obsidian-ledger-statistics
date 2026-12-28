@@ -49,7 +49,7 @@ test('reopening, rollover and backfills retain the saved text and original week 
       assert.match(root.querySelector('.ledger-advisor-period').textContent, /2026\.09\.28 — 2026\.10\.04 · 手动刷新/);
       assert.deepEqual(v.plugin.settings.financeAdviceCache, cache);
       const card = root.querySelector('.ledger-advisor-card');
-      assert.ok(card.querySelector('.ledger-advisor-remaining'), 'original balance is retained');
+      assert.ok(card.querySelector('.ledger-advisor-spent'), 'cycle spending stays visible');
       assert.match(card.querySelector('.ledger-advisor-action').children[1].textContent, /上次保存的建议/);
       const sidebar = card.querySelector('.ledger-advisor-summary');
       assert.equal(sidebar.children.length, 4, 'three cycle cards plus category references form the sidebar');
@@ -199,18 +199,16 @@ test('next-day hint only appears for a stale cached analysis and never requests 
   assert.equal(loading.querySelector('.ledger-advisor-update-hint'), undefined);
 });
 
-test('remaining salary and calibrated balances keep the negative sign after overspending', () => {
+test('cycle spending includes today independently of the AI snapshot', () => {
   const s = snapshot([file('2026-10-04', 6100)]);
   const root = new Element();
   renderFinanceAdvisor(root, s, { status: 'local', advice: null, canRefresh: false, message: '' }, () => {}, false);
-  const remaining = root.querySelector('.ledger-advisor-remaining');
-  assert.equal(remaining.children[1].textContent, '-¥100.00');
-  assert.equal(remaining.hasClass('is-negative'), true);
-  const calibrated = new Element();
-  renderFinanceAdvisor(calibrated, s, { status: 'local', advice: null, canRefresh: false, message: '' }, () => {}, false, undefined, undefined, undefined, false, undefined, { remainingCents: -50, calibrated: true });
-  assert.equal(calibrated.querySelector('.ledger-advisor-remaining').children[1].textContent, '-¥0.50');
-  assert.equal(calibrated.querySelector('.ledger-advisor-remaining').children[0].textContent, '当前负债 · 已校准');
-  assert.equal(remaining.children[0].textContent, '目前还剩');
+  const remaining = root.querySelector('.ledger-advisor-spent');
+  assert.equal(remaining.children[0].textContent, '本周期已支出');
+  assert.equal(remaining.children[1].textContent, require('../dist/core.cjs').formatCents(s.currentSpentCents));
+  const today = new Element();
+  renderFinanceAdvisor(today, s, { status: 'local', advice: null, canRefresh: false, message: '' }, () => {}, false, undefined, undefined, undefined, false, undefined, 500);
+  assert.equal(today.querySelector('.ledger-advisor-spent').children[1].textContent, '¥5.00');
 });
 test('rolling seven days cross the month and compare equal preceding windows with four complete historical weeks', () => {
   const s = snapshot(), w = s.weekly;

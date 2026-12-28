@@ -165,7 +165,7 @@ test('overview places spending trend before category statistics and keeps salary
   v.renderCategory = () => {};
   const root = new Element();
   v.renderOverview(root);
-  assert.deepEqual(root.all().filter(el => el.tag === 'section').map(el => el.attributes['aria-label']), ['期间概览', '工资周期收支', '支出趋势', '分类统计', '消费分析']);
+  assert.deepEqual(root.all().filter(el => el.tag === 'section').map(el => el.attributes['aria-label']), ['期间概览', '工资周期支出', '支出趋势', '分类统计', '消费分析']);
 });
 
 test('the four overview metrics open their dedicated cards without navigating or changing filters and scroll', () => {

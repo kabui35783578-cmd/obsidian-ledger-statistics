@@ -3,13 +3,13 @@ import { BudgetMonitor } from "./budget-monitor";
 import { sharedRequestGate } from "./request-gate";
 import { flattenRecords, isValidIsoDate, migrateStarredIds, normalizeTrendDateNotes, renameStarredIds } from "./core";
 import { LedgerRepository } from "./repository";
-import { createBalanceCalibration, isBalanceCalibration } from "./balance";
+import { isBalanceCalibration } from "./balance";
 import { reconcileSalaryCycles, SalaryCycleState } from "./salary-history";
 import { DEFAULT_SETTINGS, LedgerSettingTab, LedgerSettings, normalizeLedgerView } from "./settings";
 import { LedgerStatisticsView, LEDGER_VIEW_TYPE } from "./view";
 import { normalizeReportPreferences } from "./report";
 import { normalizeReportCaches } from "./report-ai";
-import { AssetSnapshot, AssetState, SecurityKind, applyAssetQuote, assetId, buildAssetSnapshot, calibrateAccount, normalizeAssets, quoteKey, renameAssetLinks, setDefaultCash, storeAssetSnapshot } from "./assets";
+import { AssetSnapshot, AssetState, SecurityKind, applyAssetQuote, buildAssetSnapshot, normalizeAssets, quoteKey, renameAssetLinks, storeAssetSnapshot } from "./assets";
 import { AssetQuoteMonitor } from "./asset-quotes";
 import { disposeAssetGestures } from "./asset-gestures";
 import { migrateAiSecret, withoutLegacyAiSecret } from "./ai-secrets";
@@ -95,13 +95,13 @@ export default class LedgerStatisticsPlugin extends Plugin {
       () => this.saveSettings(false, false), (message) => new Notice(message), sharedRequestGate(`bark:${this.app.vault.getName()}`));
     this.repository = new LedgerRepository(this.app, this.settings.ledgerFolder, () => {
       this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
+      this.settingTab?.refreshSalaryInput();
       this.checkBudget();
       void this.captureAssetSnapshot().catch(() => {});
     });
     this.registerView(LEDGER_VIEW_TYPE, (leaf) => new LedgerStatisticsView(leaf, this));
-    this.addRibbonIcon("chart-pie", "打开记账统计", () => void this.activateView());
-    this.addCommand({ id: "open-ledger-statistics", name: "打开记账统计", callback: () => void this.activateView() });
+    this.addRibbonIcon("chart-pie", "打开支出分析", () => void this.activateView());
+    this.addCommand({ id: "open-ledger-statistics", name: "打开支出分析", callback: () => void this.activateView() });
     this.addCommand({ id: "open-ledger-assets", name: "打开资产总览", callback: () => void this.activateView(true) });
     this.settingTab = new LedgerSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
@@ -211,7 +211,7 @@ export default class LedgerStatisticsPlugin extends Plugin {
       this.normalizeSettings();
       if (oldFolder !== this.settings.ledgerFolder) await this.repository?.setFolder(this.settings.ledgerFolder);
       this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
+      this.settingTab?.refreshSalaryInput();
     });
     this.saveQueue = receive.catch(error => {
       const message = error instanceof Error ? error.message : "同步数据读取失败";
@@ -278,7 +278,7 @@ export default class LedgerStatisticsPlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType(LEDGER_VIEW_TYPE)) {
       if (leaf.view instanceof LedgerStatisticsView) leaf.view.refreshDate();
     }
-    this.settingTab?.refreshBalanceSummary();
+    this.settingTab?.refreshSalaryInput();
     this.checkBudget();
     if (!document.hidden) {
       void this.captureAssetSnapshot().catch(() => {});
@@ -307,53 +307,7 @@ export default class LedgerStatisticsPlugin extends Plugin {
 
   refreshAssetViews(): void { this.refreshViews(); }
 
-  /** Both balance editors persist the default cash balance and calibration together. */
-  calibrateBalance(cents: number, now = new Date()): Promise<void> {
-    const operation = this.assetQueue.then(async () => {
-      if (this.assetsStopped) throw new Error("插件已关闭，请重新打开");
-      if (!Number.isSafeInteger(cents)) throw new Error("余额无效");
-      const beforeSettings = { ...this.currentSalaryState(), assets: this.settings.assets };
-      this.syncSalaryCycles(now);
-      const records = flattenRecords(this.repository.files.values());
-      const calibration = createBalanceCalibration(records, now, cents);
-      if (!isBalanceCalibration(calibration)) throw new Error("余额无效");
-      const beforeAssets = this.settings.assets;
-      const next = JSON.parse(JSON.stringify(beforeAssets)) as AssetState;
-      let cash = next.accounts.find(a => a.id === next.defaultCashId && a.kind === "cash" && !a.archived);
-      if (!cash) {
-        cash = { id: assetId(), name: "余额校准账户", kind: "cash", balanceCents: 0, baselineAt: now.toISOString(), includedRecordIds: [], includedEventIds: [] };
-        next.accounts.push(cash);
-        setDefaultCash(next, cash.id, records, now);
-      }
-      calibrateAccount(next, cash.id, cents, records, now);
-      storeAssetSnapshot(next, buildAssetSnapshot(next, records, now));
-      this.settings.assets = next;
-      this.settings.balanceCalibration = calibration;
-      try { await this.saveSettings(false, false, now); }
-      catch (error) { Object.assign(this.settings, beforeSettings); throw error; }
-      if (!this.assetsStopped) this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
-    });
-    this.assetQueue = operation.catch(() => {});
-    return operation;
-  }
-
-  clearBalanceCalibration(now = new Date()): Promise<void> {
-    const operation = this.assetQueue.then(async () => {
-      if (this.assetsStopped) throw new Error("插件已关闭，请重新打开");
-      const before = this.currentSalaryState();
-      this.syncSalaryCycles(now);
-      this.settings.balanceCalibration = null;
-      try { await this.saveSettings(false, false, now); }
-      catch (error) { Object.assign(this.settings, before); throw error; }
-      if (!this.assetsStopped) this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
-    });
-    this.assetQueue = operation.catch(() => {});
-    return operation;
-  }
-
-  updateSalaryCycle(change: { salaryCents?: number; note?: string }, now = new Date()): Promise<void> {
+  updateSalaryCycle(change: { salaryCents?: number }, now = new Date()): Promise<void> {
     const operation = this.assetQueue.then(async () => {
       if (this.assetsStopped) throw new Error("插件已关闭，请重新打开");
       const before = { ...this.currentSalaryState(), financeAdviceCache: this.settings.financeAdviceCache };
@@ -363,11 +317,10 @@ export default class LedgerStatisticsPlugin extends Plugin {
         this.settings.salaryCents = change.salaryCents;
         this.settings.financeAdviceCache = null;
       }
-      if (change.note !== undefined) this.settings.balanceCalibrationNote = change.note;
       try { await this.saveSettings(false, false, now); }
       catch (error) { Object.assign(this.settings, before); throw error; }
       if (!this.assetsStopped) this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
+      this.settingTab?.refreshSalaryInput();
     });
     this.assetQueue = operation.catch(() => {});
     return operation;
@@ -385,25 +338,11 @@ export default class LedgerStatisticsPlugin extends Plugin {
       // not write data.json and feed another sync event or rebuild every view.
       if (jsonDataEqual(next, before)) return;
       const beforeSalary = this.currentSalaryState();
-      const cash = snapshot.accounts.find(a => a.id === next.defaultCashId && a.kind === "cash");
-      const previousCash = before.accounts.find(a => a.id === before.defaultCashId && a.kind === "cash" && !a.archived);
-      const nextCash = next.accounts.find(a => a.id === cash?.id);
-      // Compare both states at the same instant: passive snapshots, quotes and
-      // display edits must not create a calibration or undo an explicit cancel.
-      // Baseline edits still count when the user confirms the same amount.
-      const cashChanged = cash && (cash.id !== previousCash?.id
-        || cash.cents !== buildAssetSnapshot(before, records, now).accounts.find(a => a.id === cash.id)?.cents
-        || nextCash?.balanceCents !== previousCash?.balanceCents
-        || nextCash?.baselineAt !== previousCash?.baselineAt);
-      if (cashChanged) {
-        this.syncSalaryCycles(now);
-        this.settings.balanceCalibration = createBalanceCalibration(records, now, cash.cents);
-      }
       this.settings.assets = next;
       try { await this.saveSettings(false, false, now); }
       catch (error) { Object.assign(this.settings, beforeSalary, { assets: before }); throw error; }
       if (!this.assetsStopped) this.refreshViews();
-      this.settingTab?.refreshBalanceSummary();
+      this.settingTab?.refreshSalaryInput();
     });
     this.assetQueue = operation.catch(() => {});
     return operation;

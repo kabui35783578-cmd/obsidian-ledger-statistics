@@ -505,3 +505,38 @@ test('evidence modal exposes facts, deduplicates records and opens source throug
   const button = modal.contentEl.all().find(e => e.classes.has('ledger-report-record')); button.listeners.click();
   assert.ok(opened && opened.path); assert.ok(modal.contentEl.all().some(e => e.tag === 'dl'));
 });
+
+test('weekly reports compare Monday through today to the same weekdays across years',()=>{
+  const p=R.normalizeReportPreferences({mode:'week'});
+  assert.equal(p.mode,'week');
+  for(const [n,end,prior] of [[0,'2026-12-28','2026-12-21'],[3,'2026-12-31','2026-12-24'],[6,'2027-01-03','2026-12-27']]){
+    const periods=R.reportPeriods(p,new Date(2026,11,28+n,12));
+    assert.deepEqual(periods.range,{start:'2026-12-28',end});
+    assert.deepEqual(periods.previous,{start:'2026-12-21',end:prior});
+    assert.equal(periods.fullRange.end,'2027-01-03');
+    assert.equal(periods.history.length,6);
+    assert.ok(periods.history.every(r=>R.reportDays(r)===7));
+  }
+});
+test('weekly navigation anchors past weeks and report snapshots survive cache reload',()=>{
+  const p={...R.defaultReportPreferences(now),mode:'week',offset:1,anchorDate:'2026-09-21'};
+  const s=snapshot(ledgers('2026-09-14','2026-09-27'),p);
+  assert.deepEqual(s.range,{start:'2026-09-21',end:'2026-09-27'});
+  assert.deepEqual(s.previousRange,{start:'2026-09-14',end:'2026-09-20'});
+  assert.equal(JSON.parse(AI.reportAiInput(s)).report_kind,'周支出报告');
+  const cache={configuration:'week',fingerprint:s.fingerprint,generatedAt:now.toISOString(),snapshot:s,report:R.localSpendingReport(s)};
+  assert.equal(AI.normalizeReportCaches([cache])[0].snapshot.preferences.mode,'week');
+  const plugin={settings:{reportPreferences:{...p,offset:0,anchorDate:undefined}},saveSettings:async()=>{}};
+  const panel=new ReportPanel(plugin,()=>{},async()=>{});
+  const current=R.reportPeriods(panel.preferences,new Date());
+  panel.shift(-1);
+  assert.deepEqual(R.reportPeriods(panel.preferences,new Date()).range,current.history[0]);
+  panel.shift(1);
+  assert.deepEqual(R.reportPeriods(panel.preferences,new Date()).range,current.range);
+});
+test('custom ranges include both dates and compare to the preceding equal length',()=>{
+  for(const [end,start] of [['2026-12-25','2026-12-04'],['2026-12-28','2026-12-01']]){
+    const periods=R.reportPeriods({...prefs,customRange:{start:'2026-12-15',end}},new Date(2026,11,28,12));
+    assert.deepEqual(periods.previous,{start,end:'2026-12-14'});
+  }
+});

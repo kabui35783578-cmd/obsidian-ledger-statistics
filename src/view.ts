@@ -5,9 +5,8 @@ import type LedgerStatisticsPlugin from "./main";
 import { requestFinanceAdvice } from "./ai";
 import { assessFinanceAdvice, createFinanceAdviceCache } from "./advice-lifecycle";
 import { markInsightSeen, withInsightHistory, unmatchedStarIds } from "./insights";
-import { BalanceCalibrationNoteModal, FixedExpenseModal, StarRepairModal, TrendDateNoteModal } from "./management";
-import { balanceStatus } from "./balance";
-import { salaryCycleDetails, salaryCycleRange, shiftSalaryCycle } from "./salary-history";
+import { FixedExpenseModal, StarRepairModal, TrendDateNoteModal } from "./management";
+import { salaryCycleRange, shiftSalaryCycle } from "./salary-history";
 import { insightAsOf, withDailyInsight } from "./daily-insight";
 import { withWeeklyInsight } from "./weekly-insight";
 import { ReportPanel } from "./report-ui";
@@ -178,7 +177,7 @@ export class LedgerStatisticsView extends ItemView {
   }
 
   getViewType(): string { return LEDGER_VIEW_TYPE; }
-  getDisplayText(): string { return "记账统计"; }
+  getDisplayText(): string { return "支出分析"; }
   getIcon(): string { return "chart-pie"; }
 
   showAssets(): void {
@@ -428,7 +427,7 @@ export class LedgerStatisticsView extends ItemView {
       refresh.addClass("is-refreshing");
       try {
         await this.plugin.repository.rescan();
-        new Notice("记账统计已刷新");
+        new Notice("支出分析已刷新");
       } finally {
         refresh.disabled = false;
         refresh.removeClass("is-refreshing");
@@ -516,7 +515,7 @@ export class LedgerStatisticsView extends ItemView {
     this.metric(metrics, "日均", formatCents(stats.averagePerRecordedDayCents), `分母：${stats.recordedDays} 个有日记账文件的日期`, () => this.openOverviewMetric("average"), change(stats.averagePerRecordedDayCents - previousStats.averagePerRecordedDayCents));
     this.metric(metrics, "最大单笔", stats.maxRecord ? formatCents(stats.maxRecord.cents) : "—", stats.maxRecord ? `${stats.maxRecord.category} · ${stats.maxRecord.date}` : "暂无记录", () => this.openOverviewMetric("largest"));
     section.createDiv({ cls: "ledger-metric-comparison-note", text: `${previous.start} 至 ${previous.end}`, attr: { "aria-label": `对比期间：${previous.start} 至 ${previous.end}` } });
-    this.renderSalaryCycle(this.overviewSection(parent, "工资周期收支", "wallet"));
+    this.renderSalaryCycle(this.overviewSection(parent, "工资周期支出", "wallet"));
     if (records.length === 0) {
       renderEmpty(parent, "当前筛选条件下没有记录。缺少文件的日期不会按零消费处理。");
     }
@@ -531,14 +530,18 @@ export class LedgerStatisticsView extends ItemView {
     return pair;
   }
 
+  private cycleSpendingRecords(): LedgerRecord[] {
+    const { includeStarredInBudget = true, starredRecordIds = [] } = this.plugin.settings;
+    return budgetScopedRecords(this.allRecords(), includeStarredInBudget, starredRecordIds);
+  }
+
   private renderSalaryCycle(parent: HTMLElement): void {
     const now = new Date();
     const currentStart = salaryDayRange(now).start;
     const start = this.selectedSalaryCycleStart ?? (this.preset === "salary" && this.filter.range.start <= currentStart ? this.filter.range.start : currentStart);
     const records = this.allRecords();
-    const details = salaryCycleDetails(this.plugin.settings, start, records, now);
-    const { cycle, range, balance, historical, salaryRecorded } = details;
-    const openNote = (): void => { new BalanceCalibrationNoteModal(this.plugin, { note: cycle.note, range, historical }).open(); };
+    const range = salaryCycleRange(start, now);
+    const historical = start !== currentStart;
     const renderControls = (controls: HTMLElement): void => {
       const selectCycle = (nextStart: string): void => {
         this.selectedSalaryCycleStart = nextStart === currentStart ? null : nextStart;
@@ -563,18 +566,9 @@ export class LedgerStatisticsView extends ItemView {
       const current = controls.createEl("button", { cls: "ledger-button", text: "回到本周期", attr: { type: "button" } });
       current.disabled = !historical;
       current.addEventListener("click", () => selectCycle(currentStart));
-      if (balance.calibrated || cycle.note.trim()) {
-        const note = controls.createEl("button", { cls: "ledger-button", text: "差额备注", attr: { type: "button" } });
-        note.addEventListener("click", openNote);
-      }
     };
-    renderSalaryWaterfall(parent, salaryWaterfall(records, range, cycle.salaryCents, balance), range,
-      category => this.drillCategoryInRange(category, range), openNote, { historical, salaryRecorded, renderControls });
-    if (balance.calibratedAt) parent.createDiv({ cls: "ledger-salary-history-hint", text: `该期最后校准：${new Date(balance.calibratedAt).toLocaleString("zh-CN")}` });
-    if (historical) parent.createDiv({ cls: "ledger-salary-history-hint", text: !salaryRecorded
-      ? "该期工资未独立保存，暂用升级时或当前设置的工资参考；旧版已覆盖的校准无法恢复。"
-      : balance.calibrated ? "使用该期保存的工资、最后一次校准和备注；期末余额按校准及该期后续已记账支出推算。补记或修改旧账会重新计算差额。"
-      : "使用该期保存的工资；该期未校准或已取消校准，余额按工资减已记账支出推算。" });
+    renderSalaryWaterfall(parent, salaryWaterfall(this.cycleSpendingRecords(), range), range,
+      category => this.drillCategoryInRange(category, range), renderControls);
   }
 
   private overviewSection(parent: HTMLElement, title: string, icon: string): HTMLElement {
@@ -655,11 +649,12 @@ export class LedgerStatisticsView extends ItemView {
     }), includeStarred, this.plugin.settings.starredRecordIds ?? []);
     financeState.todayBudget = { date: today, spentCents: todayRecords.reduce((sum, record) => sum + record.cents, 0),
       budgetCents: this.plugin.settings.dailyBudgetCents ?? 0, category: budgetCategory, includeStarred };
+    const cycle = salaryDayRange(now);
     renderFinanceAdvisor(parent, financeSnapshot, financeState, () => void this.loadFinanceAdvice(this.currentFinanceSnapshot(), true), animate,
       financeCoverageReport(files.filter(file => !file.date || file.date <= financeSnapshot.currentRange.end), insightAsOf(now)), (path) => void this.app.workspace.openLinkText(path, "", false),
       () => new FixedExpenseModal(this.plugin).open(), this.advisorDetailsExpanded,
       (expanded) => { this.advisorDetailsExpanded = expanded; },
-      balanceStatus(this.allRecords(), now, this.plugin.settings.salaryCents, this.plugin.settings.balanceCalibration));
+      this.cycleSpendingRecords().reduce((sum, r) => r.date >= cycle.start && r.date <= cycle.end ? sum + r.cents : sum, 0));
     const ownerDocument = parent.ownerDocument;
     const cardRect = parent.getBoundingClientRect();
     const viewRect = this.contentEl.getBoundingClientRect();

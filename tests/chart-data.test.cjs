@@ -6,67 +6,25 @@ function record(date, category, cents, id = `${date}:${category}:${cents}`) {
   return { id, date, category, cents };
 }
 
-test('waterfall deducts every posted category exactly once, including long tail', () => {
+test('waterfall sums every posted category exactly once, including long tail', () => {
   const records = [
     record('2026-09-15', '餐饮', 3000), record('2026-09-16', '餐饮', 2000),
     record('2026-09-17', '住房', 4000), record('2026-09-18', '购物', 3000),
     record('2026-09-19', '交通', 2000), record('2026-09-20', '零食', 1000),
     record('2026-08-20', '住房', 9000)
   ];
-  const steps = salaryWaterfall(records, { start: '2026-09-15', end: '2026-09-23' }, 12000);
-  assert.equal(steps.length, 6);
-  assert.equal(steps[4].label, '其余 2 类');
-  assert.equal(steps[5].toCents, -3000);
-  assert.equal(steps.filter((item) => item.kind === 'expense').reduce((sum, item) => sum - item.deltaCents, 0), 15000);
-  for (let index = 2; index < steps.length - 1; index += 1) assert.equal(steps[index].fromCents, steps[index - 1].toCents);
+  const steps = salaryWaterfall(records, { start: '2026-09-15', end: '2026-09-23' });
+  assert.deepEqual(steps.map(s => s.label), ['餐饮', '住房', '购物', '其余 2 类', '合计支出']);
+  assert.deepEqual(steps.map(s => s.fromCents), [0,5000,9000,12000,0]);
+  assert.deepEqual(steps.map(s => s.toCents), [5000,9000,12000,15000,15000]);
+  assert.deepEqual(salaryWaterfall(records, { start: '2026-09-21', end: '2026-09-23' }), []);
 });
 
-test('waterfall refuses an unset salary and ignores outside-period transactions', () => {
-  const records = [record('2026-08-20', '餐饮', 1000), record('2026-09-20', '餐饮', 2000)];
-  assert.deepEqual(salaryWaterfall(records, { start: '2026-09-15', end: '2026-09-23' }, 0), []);
-  const steps = salaryWaterfall(records, { start: '2026-09-15', end: '2026-09-23' }, 10000);
-  assert.equal(steps[1].deltaCents, -2000);
-  assert.equal(steps.at(-1).toCents, 8000);
-});
-
-test('calibrated waterfall reconciles to actual balance without changing posted spending', () => {
-  const records = [record('2026-09-20', '餐饮', 100118)];
+test('waterfall works without salary and excludes future spending', () => {
   const range = { start: '2026-09-15', end: '2026-09-23' };
-  const status = { calibrated: true, remainingCents: 182800, recordedSpentCents: 100118, unrecordedNetCents: 317082 };
-  const steps = salaryWaterfall(records, range, 600000, status);
-  assert.equal(steps[1].deltaCents, -100118);
-  assert.equal(steps.filter((step) => step.kind === 'expense').reduce((sum, step) => sum - step.deltaCents, 0), 100118);
-  assert.deepEqual(steps.at(-2), {
-    label: '余额校准差额', deltaCents: -317082, fromCents: 499882, toCents: 182800, categories: [], kind: 'calibration'
-  });
-  assert.equal(steps.at(-1).label, '实际余额');
-  assert.equal(steps.at(-1).toCents, 182800);
-  assert.equal(steps.at(-2).toCents, steps.at(-1).toCents);
-});
-
-test('calibration can add back a negative gap and disappears when the cycle is not calibrated', () => {
-  const records = [record('2026-09-20', '餐饮', 100118)];
-  const range = { start: '2026-09-15', end: '2026-09-23' };
-  const plus = salaryWaterfall(records, range, 600000, { calibrated: true, remainingCents: 550000, recordedSpentCents: 100118, unrecordedNetCents: -50118 });
-  assert.equal(plus.at(-2).deltaCents, 50118);
-  assert.equal(plus.at(-1).toCents, 550000);
-  const exact = salaryWaterfall(records, range, 600000, { calibrated: true, remainingCents: 499882, recordedSpentCents: 100118, unrecordedNetCents: 0 });
-  assert.equal(exact.some((step) => step.kind === 'calibration'), false);
-  assert.equal(exact.at(-1).label, '实际余额');
-  const nominal = salaryWaterfall(records, range, 600000);
-  assert.equal(nominal.at(-1).label, '账面剩余');
-  assert.equal(nominal.at(-1).toCents, 499882);
-});
-
-test('negative calibrated waterfall crosses zero and keeps debt separate from recorded spending', () => {
-  const steps = salaryWaterfall([record('2026-09-20', '餐饮', 10000)], { start: '2026-09-15', end: '2026-09-23' }, 600000,
-    { calibrated: true, remainingCents: -23000, recordedSpentCents: 10000, unrecordedNetCents: 613000 });
-  assert.equal(steps.at(-2).fromCents, 590000);
-  assert.equal(steps.at(-2).deltaCents, -613000);
-  assert.equal(steps.at(-2).toCents, -23000);
-  assert.equal(steps.at(-1).label, '实际余额');
-  assert.equal(steps.at(-1).toCents, -23000);
-  assert.equal(steps.filter(step => step.kind === 'expense').reduce((sum, step) => sum - step.deltaCents, 0), 10000);
+  const steps = salaryWaterfall([record(range.end,'交通',15),record('2026-09-24','交通',90)], range);
+  assert.deepEqual(steps.map(s => s.kind), ['expense','total']);
+  assert.equal(steps.at(-1).toCents,15);
 });
 
 test('box reference uses the two completed salary cycles preceding selected range', () => {

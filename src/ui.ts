@@ -6,7 +6,6 @@ import { eventAdvice } from "./insights";
 import { prepareDonut } from "./donut";
 import type { DonutSegment } from "./donut";
 import type { BoxReference, WaterfallStep } from "./chart-data";
-import type { BalanceStatus } from "./balance";
 import type { DateRange } from "./core";
 import type { TrendComparison } from "./trend-comparison";
 import { deferChartAnimation } from "./chart-animation";
@@ -659,22 +658,17 @@ export function renderTrendChart(parent: HTMLElement, points: TrendPoint[], type
   sourceLine(shell, "LOCAL LEDGER");
 }
 
-export function renderSalaryWaterfall(parent: HTMLElement, steps: WaterfallStep[], range: { start: string; end: string }, onCategory: (category: string) => void, onCalibrationNote?: () => void, options?: { historical: boolean; salaryRecorded: boolean; renderControls?: (parent: HTMLElement) => void }): void {
-  const spent = -steps.filter((step) => step.kind === "expense").reduce((sum, step) => sum + step.deltaCents, 0);
-  const remaining = steps.at(-1)?.toCents ?? 0;
-  const calibrated = steps.at(-1)?.label === "实际余额";
-  const remainingLabel = options?.historical && calibrated ? "期末余额（校准推算）" : calibrated ? "实际余额" : "账面剩余";
-  const stepLabel = (step: WaterfallStep): string => step.kind === "remaining" ? remainingLabel : step.label;
-  const signedAdjustment = (cents: number): string => `${cents < 0 ? "−" : "+"}${formatCents(Math.abs(cents))}`;
+export function renderSalaryWaterfall(parent: HTMLElement, steps: WaterfallStep[], range: { start: string; end: string }, onCategory: (category: string) => void, renderControls?: (parent: HTMLElement) => void): void {
+  const spent = steps.at(-1)?.toCents ?? 0;
   const { shell, chart } = monoCard(
     parent,
     "LUPI BASICS · F9 RUNG WATERFALL",
-    !calibrated && remaining < 0 ? `所选工资周期支出超出工资 ${formatCents(-remaining)}` : `所选工资周期已支出 ${formatCents(spent)}`,
-    `${range.start} — ${range.end} · ${options?.historical && options.salaryRecorded ? "工资为该期保存值" : options?.historical ? "工资为参考值" : "工资为本周期设置值"} · 分类只计已入账支出${calibrated ? " · 末段按该期余额校准" : ""}`,
-    options?.renderControls
+    `所选工资周期已支出 ${formatCents(spent)}`,
+    `${range.start} — ${range.end} · 按分类金额从高到低累计`,
+    renderControls
   );
   if (!steps.length) {
-    renderEmpty(chart, options?.historical ? "该期未保存有效工资，支出仍可在期间概览和明细中查看。" : "请先在设置中填写每个工资周期到账工资");
+    renderEmpty(chart, "本周期暂无已入账支出");
     return;
   }
   const width = 840;
@@ -687,24 +681,23 @@ export function renderSalaryWaterfall(parent: HTMLElement, steps: WaterfallStep[
   const scale = (value: number): number => bottom - (value - low) / (high - low) * (bottom - top);
   const xAt = (index: number): number => 74 + index * (width - 148) / Math.max(1, steps.length - 1);
   const unit = niceCurrencyUnit(Math.max(...steps.map((step) => Math.abs(step.deltaCents))), 25);
-  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `工资周期瀑布图，已记账支出 ${formatCents(spent)}，${remainingLabel} ${formatCents(remaining)}` });
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `工资周期瀑布图，已记账支出 ${formatCents(spent)}` });
   svg.classList.add("ledger-svg", "ledger-waterfall-svg", "ledger-waterfall-desktop");
   svg.append(svgEl("line", { x1: 32, y1: scale(0), x2: width - 30, y2: scale(0), stroke: GRID, "stroke-width": 1, class: "ledger-fade" }));
   steps.forEach((step, index) => {
     const x = xAt(index);
-    const a = step.kind === "expense" || step.kind === "calibration" ? Math.min(step.fromCents, step.toCents) : 0;
-    const b = step.kind === "expense" || step.kind === "calibration" ? Math.max(step.fromCents, step.toCents) : step.toCents;
+    const a = step.fromCents, b = step.toCents;
     const count = step.deltaCents === 0 ? 1 : Math.min(34, Math.max(1, Math.ceil(Math.abs(b - a) / unit)));
     const group = svgEl("g", { class: "ledger-waterfall-step" });
     const title = svgEl("title");
-    title.textContent = `${step.label}：${step.kind === "expense" ? "已记账支出 " + formatCents(-step.deltaCents) : step.kind === "calibration" ? `${signedAdjustment(step.deltaCents)}，不计入已记账支出` : formatCents(step.toCents)}`;
+    title.textContent = `${step.label}：${formatCents(step.deltaCents)}，累计支出 ${formatCents(b)}`;
     group.append(title);
     for (let rung = 0; rung < count; rung += 1) {
       const value = a + (rung + 0.5) / count * (b - a);
       group.append(svgEl("line", {
         x1: x - 12, y1: scale(value), x2: x + 12, y2: scale(value),
-        stroke: step.kind === "expense" || step.kind === "calibration" ? MUTED : step.kind === "remaining" ? HERO : INK,
-        "stroke-width": 1.3, ...(step.kind === "expense" || step.kind === "calibration" ? { "stroke-dasharray": step.kind === "calibration" ? "1 3" : "3 3" } : {}),
+        stroke: step.kind === "expense" ? MUTED : HERO,
+        "stroke-width": 1.3, ...(step.kind === "expense" ? { "stroke-dasharray": "3 3" } : {}),
         class: "ledger-fade", style: `animation-delay:${index * 0.08 + rung * 0.008}s`
       }));
     }
@@ -712,36 +705,24 @@ export function renderSalaryWaterfall(parent: HTMLElement, steps: WaterfallStep[
       group.append(svgEl("line", { x1: x + 15, y1: scale(step.toCents), x2: xAt(index + 1) - 15, y2: scale(step.toCents), stroke: FAINT, "stroke-width": 1, "stroke-dasharray": "2 4" }));
     }
     const value = svgEl("text", { x, y: Math.max(19, scale(Math.max(a, b)) - 11), "text-anchor": "middle", class: "ledger-waterfall-value" });
-    value.textContent = step.kind === "expense" ? `−${formatCents(-step.deltaCents)}` : step.kind === "calibration" ? signedAdjustment(step.deltaCents) : formatCents(step.toCents);
+    value.textContent = formatCents(step.deltaCents);
     const label = svgEl("text", { x, y: 298, "text-anchor": "middle", class: "ledger-waterfall-label" });
-    label.textContent = stepLabel(step);
+    label.textContent = step.label;
     group.append(value, label);
-    if (step.categories.length === 1) accessibleTarget(group, `${step.label}支出 ${formatCents(-step.deltaCents)}，打开分类明细`, () => onCategory(step.categories[0]));
-    if (step.kind === "calibration" && onCalibrationNote) {
-      // Include the empty space between rungs in the pointer target.
-      group.prepend(svgEl("rect", { x: x - 42, y: 8, width: 84, height: 302, fill: "transparent" }));
-      accessibleTarget(group, "余额校准差额，查看备注", onCalibrationNote);
-    }
+    if (step.categories.length === 1) accessibleTarget(group, `${step.label}支出 ${formatCents(step.deltaCents)}，打开分类明细`, () => onCategory(step.categories[0]));
     svg.append(group);
   });
   const foot = svgEl("text", { x: width / 2, y: height - 9, "text-anchor": "middle", class: "ledger-foot-label" });
-  foot.textContent = `SOLID = SALARY / REMAINING · DASHED = POSTED SPENDING${calibrated ? " / BALANCE RECONCILIATION" : ""} · ONE RUNG ≈ ${formatCents(unit)}`;
+  foot.textContent = `SOLID = TOTAL · DASHED = CATEGORY · ONE RUNG ≈ ${formatCents(unit)}`;
   svg.append(foot);
   chart.append(svg);
   const mobile = chart.createDiv({ cls: "ledger-waterfall-mobile" });
   steps.forEach((step) => {
     const row = mobile.createDiv({ cls: `ledger-waterfall-mobile-step is-${step.kind}` });
     const head = row.createDiv({ cls: "ledger-waterfall-mobile-head" });
-    head.createSpan({ text: stepLabel(step) });
-    head.createEl("strong", { text: step.kind === "expense" ? `−${formatCents(-step.deltaCents)}` : step.kind === "calibration" ? signedAdjustment(step.deltaCents) : formatCents(step.toCents) });
-    if (step.kind === "expense") row.createDiv({ cls: "ledger-waterfall-mobile-balance", text: `扣除后剩余 ${formatCents(step.toCents)}` });
-    if (step.kind === "calibration") {
-      row.createDiv({ cls: "ledger-waterfall-mobile-balance", text: "对账差额，不计入上方已支出" });
-      if (onCalibrationNote) {
-        row.createDiv({ cls: "ledger-waterfall-mobile-balance", text: "点击查看备注" });
-        accessibleTarget(row, "余额校准差额，查看备注", onCalibrationNote);
-      }
-    }
+    head.createSpan({ text: step.label });
+    head.createEl("strong", { text: formatCents(step.deltaCents) });
+    if (step.kind === "expense") row.createDiv({ cls: "ledger-waterfall-mobile-balance", text: `累计支出 ${formatCents(step.toCents)}` });
     if (step.categories.length === 1) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
@@ -749,9 +730,7 @@ export function renderSalaryWaterfall(parent: HTMLElement, steps: WaterfallStep[
       row.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onCategory(step.categories[0]); } });
     }
   });
-  shell.createDiv({ cls: "ledger-waterfall-note", text: calibrated
-    ? "已支出与分类金额只来自账本；余额校准差额单独桥接到实际余额，不当作新消费，也不影响洞察判断。"
-    : "只扣除已记录的交易；固定支出如已入账，不会再次扣除。未校准时的账面剩余只是推算值。" });
+  shell.createDiv({ cls: "ledger-waterfall-note", text: "只统计已入账支出。点击单个分类可查看明细。" });
   sourceLine(shell, "RUNG WATERFALL · WIRE · SELECTED SALARY CYCLE · LOCAL LEDGER");
 }
 
@@ -946,7 +925,7 @@ export function renderEmpty(parent: HTMLElement, message: string): void {
   parent.createDiv({ cls: "ledger-empty", text: message });
 }
 
-export function renderFinanceAdvisor(parent: HTMLElement, snapshot: FinanceAdvisorSnapshot, state: FinanceAdviceViewState, onRefresh: () => void, animate = true, coverage?: FinanceCoverageReport, onOpenFile?: (path: string) => void, onManageFixed?: () => void, detailsExpanded = false, onDetailsExpandedChange?: (expanded: boolean) => void, balance?: BalanceStatus): void {
+export function renderFinanceAdvisor(parent: HTMLElement, snapshot: FinanceAdvisorSnapshot, state: FinanceAdviceViewState, onRefresh: () => void, animate = true, coverage?: FinanceCoverageReport, onOpenFile?: (path: string) => void, onManageFixed?: () => void, detailsExpanded = false, onDetailsExpandedChange?: (expanded: boolean) => void, cycleSpentCents = snapshot.currentSpentCents): void {
   const card = parent.createDiv({ cls: `ledger-advisor-card${animate ? " ledger-reveal" : ""}` });
   deferChartAnimation(card);
   card.setAttribute("aria-busy", String(state.status === "loading"));
@@ -961,16 +940,15 @@ export function renderFinanceAdvisor(parent: HTMLElement, snapshot: FinanceAdvis
     card.addClass("is-empty");
     const empty = card.createDiv({ cls: "ledger-advisor-empty" });
     empty.createEl("strong", { text: state.canRefresh ? "AI 已配置，还差工资金额" : "填写工资后启用洞察" });
-    empty.createSpan({ text: "请在插件设置的“余额校准”中填写每个工资周期到账工资。周期预测和 AI 判断依赖此项。" });
+    empty.createSpan({ text: "请在插件设置的“工资周期”中填写每个工资周期到账工资。周期预测和 AI 判断依赖此项。" });
     if (state.message) empty.createDiv({ cls: `ledger-advisor-ai-status is-${state.status}`, text: state.message });
     card.createDiv({ cls: "ledger-advisor-source", text: "SALARY CYCLE · TWO-CYCLE BASELINE · LOCAL LEDGER" });
     return;
   }
 
-  const remainingCents = balance?.remainingCents ?? snapshot.remainingSalaryCents;
-  const remaining = heading.createDiv({ cls: `ledger-advisor-remaining${remainingCents < 0 ? " is-negative" : ""}` });
-  remaining.createSpan({ text: snapshot.salaryCents <= 0 ? "工资尚未设置" : balance?.calibrated ? remainingCents < 0 ? "当前负债 · 已校准" : "目前还剩 · 已校准" : "目前还剩" });
-  remaining.createEl("strong", { text: snapshot.salaryCents > 0 ? formatCents(remainingCents) : "昨日简报可用" });
+  const cycleTotal = heading.createDiv({ cls: "ledger-advisor-spent" });
+  cycleTotal.createSpan({ text: "本周期已支出" });
+  cycleTotal.createEl("strong", { text: formatCents(cycleSpentCents) });
 
   const event = snapshot.events.find((item) => item.id === state.advice?.primaryEventId) ?? snapshot.events[0];
   const observation = card.createDiv({ cls: `ledger-advisor-observation is-${event.type}${state.advice?.tone === "warning" ? " is-warning" : ""}` });

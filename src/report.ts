@@ -1,4 +1,4 @@
-import { addDays, DateRange, isoFromDate, LedgerRecord, monthRange, normalizeLedgerText, ParsedLedgerFile, salaryCycleFullRange } from "./core";
+import { addDays, DateRange, isoFromDate, LedgerRecord, monthRange, normalizeLedgerText, ParsedLedgerFile, salaryCycleFullRange, weekRange } from "./core";
 import { DEFAULT_REPORT_OBJECT_RULES, ParsedObjectRules, parseObjectRules, ReportThresholds } from "./report-config";
 import { analyzeReport } from "./report-analysis";
 export { trimTrailingGap } from "./report-analysis";
@@ -7,7 +7,7 @@ export { REPORT_THRESHOLDS, DEFAULT_REPORT_OBJECT_RULES, parseObjectRules } from
 
 export const REPORT_RULE_VERSION = "3";
 export interface ReportPreferences {
-  mode: "salary" | "month" | "custom";
+  mode: "salary" | "month" | "week" | "custom";
   offset: number;
   /** Keep an explicitly selected historical cycle fixed across salary/month boundaries. */
   anchorDate?: string;
@@ -44,7 +44,7 @@ export interface ReportSnapshot {
 }
 export interface ReportAnalysisOptions { thresholds?: Partial<ReportThresholds>; objectRules?: string }
 export interface ReportParagraph { heading: string; text: string; findingIds: string[]; evidenceIds: string[] }
-export interface SpendingReport { title: string; summary: string; paragraphs: ReportParagraph[] }
+export interface SpendingReport { investigation?: { rounds: number; queries: number; mode: "basic" | "investigated" }; title: string; summary: string; paragraphs: ReportParagraph[] }
 export interface ReportCache {
   fingerprint: string; configuration: string; generatedAt: string; report: SpendingReport;
   /** Evidence and records as they were at manual generation time. Older caches lack this. */
@@ -57,7 +57,7 @@ export function defaultReportPreferences(now = new Date()): ReportPreferences {
 export function normalizeReportPreferences(value: Partial<ReportPreferences> | null | undefined, now = new Date()): ReportPreferences {
   const base = defaultReportPreferences(now);
   if (!value || typeof value !== "object") return base;
-  return { ...base, mode: ["salary", "month", "custom"].includes(value.mode ?? "") ? value.mode! : base.mode,
+  return { ...base, mode: ["salary", "month", "week", "custom"].includes(value.mode ?? "") ? value.mode! : base.mode,
     offset: Number.isInteger(value.offset) && value.offset! >= 0 ? Math.min(120, value.offset!) : 0,
     anchorDate: value.anchorDate && validRange({ start: value.anchorDate, end: value.anchorDate }) && value.anchorDate <= isoFromDate(now) ? value.anchorDate : undefined,
     customRange: value.customRange && validRange(value.customRange) && value.customRange.start <= isoFromDate(now) && reportDays(value.customRange) <= 366 ? { ...value.customRange } : base.customRange,
@@ -81,7 +81,13 @@ export function reportPeriods(p: ReportPreferences, now: Date): { range: DateRan
   }
   const baseDate = p.offset > 0 && p.anchorDate ? new Date(`${p.anchorDate}T12:00:00`) : now;
   const selectedOffset = p.offset > 0 && p.anchorDate ? 0 : p.offset;
-  const full = (offset: number) => p.mode === "salary" ? salaryCycleFullRange(baseDate, offset) : monthRange(baseDate.getFullYear(), baseDate.getMonth() - offset);
+  const full = (offset: number): DateRange => {
+    if (p.mode === "week") {
+      const { start } = weekRange(baseDate, offset);
+      return { start, end: addDays(start, 6) };
+    }
+    return p.mode === "salary" ? salaryCycleFullRange(baseDate, offset) : monthRange(baseDate.getFullYear(), baseDate.getMonth() - offset);
+  };
   const fullRange = full(selectedOffset);
   const range = { ...fullRange, end: fullRange.end > today ? today : fullRange.end };
   const history = Array.from({ length: 6 }, (_, i) => full(selectedOffset + i + 1));
